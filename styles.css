@@ -36,6 +36,7 @@ main{position:relative;z-index:2}
 .sign{font-family:var(--serif);font-weight:400;font-size:clamp(56px,7vw,96px);line-height:.98;letter-spacing:-.02em;
   min-height:1.05em;transition:opacity .18s}
 .sign.target{color:var(--saffron)}
+.sign.is-idle{font-size:34px;color:var(--muted);font-style:italic;letter-spacing:0}
 .conf{display:flex;align-items:center;gap:16px;margin:26px 0 8px}
 .conf-track{flex:1;height:3px;background:rgba(242,237,227,.12);border-radius:2px;overflow:hidden}
 .conf-fill{height:100%;width:0%;background:var(--saffron);transition:width .28s cubic-bezier(.2,.8,.2,1)}
@@ -110,3 +111,5 @@ main{position:relative;z-index:2}
   .foot{padding:18px 20px}
   .score-row{gap:24px}
 }
+
+.btn:disabled{opacity:1;background:transparent;color:var(--muted);border-color:rgba(242,237,227,.18);cursor:default;transform:none}

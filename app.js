@@ -134,7 +134,9 @@ function setStatus(text) { $("statusText").textContent = text; }
 function showPrediction(view, res) {
   if (view === "live") {
     const top = res.top[0];
-    $("signWord").textContent = top.label.replace(/_/g, " ");
+    const w = $("signWord");
+    w.classList.remove("is-idle");
+    w.textContent = top.label.replace(/_/g, " ");
     $("confFill").style.width = Math.round(top.p * 100) + "%";
     $("confNum").textContent = Math.round(top.p * 100) + "%";
     $("alts").innerHTML = res.top.map(t =>
@@ -273,6 +275,13 @@ async function capture() {
   });
   const flat = new Float32Array(T * DIM);
   for (let i = 0; i < T; i++) flat.set(frames[i], i * DIM);
+  scoreFlat(flat);
+  state.busy = false;
+  btn.disabled = false;
+  setTimeout(newTarget, 1600);
+}
+
+function scoreFlat(flat) {
   const res = forward(flat);
   const pTarget = res.probs[classes.indexOf(state.target)];
   const guess = res.top[0];
@@ -287,9 +296,6 @@ async function capture() {
   $("verdict").textContent = hit
     ? `Correct. The model read "${guess.label.replace(/_/g, " ")}" at ${Math.round(guess.p * 100)}% confidence.`
     : `Not this time. It read "${guess.label.replace(/_/g, " ")}" (${Math.round(guess.p * 100)}%), with ${Math.round(pTarget * 100)}% on "${state.target.replace(/_/g, " ")}". Try a bigger, slower sign.`;
-  state.busy = false;
-  btn.disabled = false;
-  setTimeout(newTarget, 1600);
 }
 
 /* ---------- boot ---------- */
@@ -308,10 +314,16 @@ $("startCam2").addEventListener("click", () => startCamera("practice").catch(() 
 }));
 $("capture").addEventListener("click", capture);
 $("skip").addEventListener("click", newTarget);
+$("demoAttempt").addEventListener("click", () => {
+  const d = model.demo.find(x => x.label === state.target) || model.demo[0];
+  scoreFlat(d.seq);
+});
 
 (async () => {
   try {
     await loadModel();
+    $("signWord").classList.add("is-idle");
+    $("signWord").textContent = "Ready when you are";
     setStatus("model ready");
     newTarget();
   } catch (e) {

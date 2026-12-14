@@ -2,7 +2,7 @@
 
 Indian Sign Language recognition in the browser. Hold a sign up to the webcam and the page names it, or use practice mode to drill the 24 signs and get a score.
 
-Live: https://mithunsidhaarth.github.io/hasta/
+Live: https://hasta-27z.pages.dev/
 
 ## What it does
 
