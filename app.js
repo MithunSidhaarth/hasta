@@ -9,6 +9,13 @@ const T = 18, DIM = 128;
 const $ = (id) => document.getElementById(id);
 
 let model = null, landmarker = null, classes = [];
+
+// MediaPipe's HandLandmarkerResult exposes `landmarks` / `handedness`; normalise so the
+// rest of the pipeline always sees `handLandmarks` / `handedness`.
+function detect(source, ts) {
+  const r = landmarker.detectForVideo(source, ts) || {};
+  return { handLandmarks: r.landmarks || r.handLandmarks || [], handedness: r.handedness || r.handednesses || [] };
+}
 let buffers = { live: [], practice: [] };
 let lastPred = { live: null, practice: null };
 let rafId = null, lastVideoTime = -1, fpsAvg = 0, frameCount = 0, tPrev = 0;
@@ -217,35 +224,64 @@ async function startCamera(which) {
 function loop(which) {
   const video = which === "live" ? $("cam") : $("cam2");
   const canvas = which === "live" ? $("overlay") : $("overlay2");
+  const hs = which === "live" ? $("handState") : $("handState2");
   const tick = () => {
     if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
-      const res = landmarker.detectForVideo(video, performance.now());
+      let res;
+      if (track.ok && track.miss < 8) {
+        const c = grabCrop(video);
+        res = detect(crop, performance.now());
+        remap(res, c);
+      } else {
+        // no track yet: scan progressively tighter regions (a signer standing in front of
+        // the camera is small in a full frame, so a tight upscaled crop reads far better)
+        const scans = [
+          { x: 0.30, y: 0.10, w: 0.40, h: 0.50 },
+          { x: 0.18, y: 0.02, w: 0.64, h: 0.72 },
+          { x: 0.00, y: 0.00, w: 1.00, h: 1.00 }
+        ];
+        res = { handLandmarks: [], handedness: [] };
+        let bestScore = -1;
+        for (const s of scans) {
+          const c = (s.w === 1) ? null : grabCrop(video, s);
+          const r = c ? detect(crop, performance.now())
+                      : detect(video, performance.now());
+          if (c) remap(r, c);
+          const lm = r.handLandmarks || [];
+          if (lm.length) {
+            const sc = (r.handedness && r.handedness[0] && r.handedness[0][0]) ? r.handedness[0][0].score : 0;
+            if (sc > bestScore) { bestScore = sc; res = r; }
+          }
+        }
+      }
+      const hands = res.handLandmarks || [];
+      const det = (res.handedness && res.handedness[0] && res.handedness[0][0]) ? res.handedness[0][0].score : 0;
+      if (hands.length) { const bb = bboxOf(hands[0]); bb.ok = true; bb.miss = 0; track = bb; }
+      else { track.miss++; if (track.miss > 6) track.ok = false; }
       drawHands(canvas, video, res);
       const f = frameFeature(res);
       const buf = buffers[which];
       buf.push(f);
       if (buf.length > T) buf.shift();
-      const hands = (res.handLandmarks || []).length;
-      const hs = which === "live" ? $("handState") : $("handState2");
-      hs.textContent = hands === 0 ? "no hands" : hands + (hands > 1 ? " hands" : " hand");
-      if (which === "live" && buf.length === T) {
-        const now = performance.now();
-        if (now - tPrev > 140) {
-          tPrev = now;
-          const flat = new Float32Array(T * DIM);
-          for (let i = 0; i < T; i++) flat.set(buf[i], i * DIM);
-          showPrediction("live", forward(flat));
-          frameCount++;
-          const dt = now - (fpsAvg || now - 100);
-          fpsAvg = now;
-          $("fps").textContent = "client-side inference";
+      hs.textContent = hands.length === 0 ? "no hands" : hands.length + (hands.length > 1 ? " hands" : " hand");
+      if (which === "live") {
+        if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; }
+        else if (det < 0.5) { setLiveState("Hold steady"); ema = null; stable = 0; lastTop = null; }
+        else if (buf.length === T) {
+          const now = performance.now();
+          if (now - tPrev > 110) {
+            tPrev = now;
+            const flat = new Float32Array(T * DIM);
+            for (let i = 0; i < T; i++) flat.set(buf[i], i * DIM);
+            commitPrediction(forward(flat));
+            frameCount++;
+          }
         }
       }
     }
-    rafId = requestAnimationFrame(tick);
+    setTimeout(tick, 33);
   };
-  cancelAnimationFrame(rafId);
   tick();
 }
 
@@ -276,7 +312,7 @@ async function capture() {
   await new Promise((resolve) => {
     const grab = () => {
       if (video.readyState >= 2) {
-        const res = landmarker.detectForVideo(video, performance.now());
+        const res = detect(video, performance.now());
         frames.push(frameFeature(res));
       }
       if (frames.length >= T) resolve(); else requestAnimationFrame(grab);
@@ -399,6 +435,84 @@ function startIdle(canvas, captionEl) {
   tick();
 }
 
+
+/* ---------- hand-region pipeline: crop, normalise, infer on the crop ---------- */
+const crop = document.createElement("canvas");
+crop.width = 480; crop.height = 480;
+const cctx = crop.getContext("2d", { willReadFrequently: true });
+let track = { ok: false, x: 0, y: 0, w: 1, h: 1, miss: 0 };
+let ema = null, stable = 0, lastTop = null, committed = null;
+
+function bboxOf(lms) {
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (const p of lms) { if (p.x < x0) x0 = p.x; if (p.y < y0) y0 = p.y; if (p.x > x1) x1 = p.x; if (p.y > y1) y1 = p.y; }
+  const pad = Math.max(0.06, 0.42 * Math.max(x1 - x0, y1 - y0));
+  return { x: x0 - pad, y: y0 - pad, w: (x1 - x0) + 2 * pad, h: (y1 - y0) + 2 * pad };
+}
+
+function grabCrop(video, region) {
+  const r = region || track;
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  const side = Math.min(vw, vh);
+  const cx = (r.x + r.w / 2) * vw, cy = (r.y + r.h / 2) * vh;
+  const want = Math.max(r.w * vw, r.h * vh) * 1.6;
+  const s = Math.min(side, Math.max(side * 0.35, want));
+  const x0 = Math.max(0, Math.min(vw - s, cx - s / 2));
+  const y0 = Math.max(0, Math.min(vh - s, cy - s / 2));
+  cctx.drawImage(video, x0, y0, s, s, 0, 0, 480, 480);
+  const d = cctx.getImageData(0, 0, 480, 480).data;
+  let sum = 0, n = 0;
+  for (let i = 0; i < d.length; i += 40) { sum += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; n++; }
+  const mean = sum / Math.max(1, n);
+  const gain = Math.max(0.8, Math.min(2.2, 130 / Math.max(32, mean)));
+  cctx.filter = "brightness(" + gain.toFixed(2) + ") contrast(1.06)";
+  cctx.drawImage(video, x0, y0, s, s, 0, 0, 480, 480);
+  cctx.filter = "none";
+  return { x0: x0, y0: y0, s: s, vw: vw, vh: vh };
+}
+
+function remap(res, c) {
+  for (const lm of res.handLandmarks || []) {
+    for (const p of lm) {
+      p.x = (c.x0 + p.x * c.s) / c.vw;
+      p.y = (c.y0 + p.y * c.s) / c.vh;
+    }
+  }
+}
+
+function setLiveState(text) {
+  const w = $("signWord");
+  w.classList.remove("swap");
+  w.classList.add("is-idle");
+  if (w.textContent !== text) w.textContent = text;
+  $("confFill").style.width = "0%";
+  $("confNum").textContent = "—";
+  $("alts").innerHTML = "";
+}
+
+function commitPrediction(res) {
+  const p = res.probs;
+  if (!ema) ema = Float32Array.from(p);
+  else for (let i = 0; i < p.length; i++) ema[i] = ema[i] * 0.62 + p[i] * 0.38;
+  let bi = 0;
+  for (let i = 1; i < ema.length; i++) if (ema[i] > ema[bi]) bi = i;
+  const label = classes[bi], conf = ema[bi];
+  if (label === lastTop && conf > 0.55) stable++; else { stable = 0; lastTop = label; }
+  const ordered = Array.from(ema, (v, i) => ({ label: classes[i], p: v })).sort((x, y) => y.p - x.p);
+  if (stable >= 4) {
+    committed = label;
+    showPrediction("live", { top: ordered.slice(0, 3), probs: ema });
+    $("liveHint").textContent = "Holding \"" + label.replace(/_/g, " ") + "\" — the last few frames agree.";
+  } else {
+    const w = $("signWord");
+    w.classList.remove("swap");
+    w.classList.add("is-idle");
+    if (w.textContent !== "Reading…") w.textContent = "Reading…";
+    $("confNum").textContent = Math.round(conf * 100) + "%";
+    $("confFill").style.width = Math.round(conf * 100) + "%";
+  }
+}
+
 /* ---------- cursor ---------- */
 function initCursor() {
   if (window.matchMedia("(pointer: coarse)").matches) return;
@@ -450,6 +564,7 @@ $("demoAttempt").addEventListener("click", () => {
     initCursor();
     setStatus("model ready");
     newTarget();
+    if (/[?&]cam=1/.test(location.search)) startCamera("live").catch(() => {});
   } catch (e) {
     setStatus("model failed");
     console.error(e);
