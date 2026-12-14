@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Hasta — Indian Sign Language recognition</title>
+<meta name="description" content="A browser-based Indian Sign Language recogniser. 24 signs, a temporal model trained on ISL dictionary clips, and a practice mode that scores your signing." />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="grain"></div>
+
+<header class="top">
+  <div class="brand">
+    <span class="mark">ह</span>
+    <span class="wordmark">Hasta</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab is-active" data-view="live" role="tab">Live</button>
+    <button class="tab" data-view="practice" role="tab">Practice</button>
+    <button class="tab" data-view="model" role="tab">Model</button>
+  </nav>
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">loading model</span></div>
+</header>
+
+<main>
+  <!-- LIVE -->
+  <section class="view is-active" id="view-live">
+    <div class="split">
+      <div class="readout">
+        <p class="eyebrow">Reading</p>
+        <h1 class="sign" id="signWord">—</h1>
+        <div class="conf">
+          <div class="conf-track"><div class="conf-fill" id="confFill"></div></div>
+          <span class="conf-num" id="confNum">0%</span>
+        </div>
+        <ul class="alts" id="alts"></ul>
+        <p class="hint" id="liveHint">Bring one or both hands into frame and sign slowly.</p>
+        <div class="samples">
+          <p class="eyebrow small">No camera? Run a recorded clip</p>
+          <div class="chips" id="sampleChips"></div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="frame">
+          <video id="cam" playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="frame-corner tl"></div><div class="frame-corner tr"></div>
+          <div class="frame-corner bl"></div><div class="frame-corner br"></div>
+          <div class="frame-empty" id="frameEmpty">
+            <p>Camera is off</p>
+            <button class="btn primary" id="startCam">Enable camera</button>
+          </div>
+          <div class="rec" id="recBadge"><span></span>live</div>
+        </div>
+        <div class="stage-foot">
+          <span id="fps">—</span>
+          <span id="handState">no hands</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRACTICE -->
+  <section class="view" id="view-practice">
+    <div class="split">
+      <div class="readout">
+        <p class="eyebrow">Sign this</p>
+        <h1 class="sign target" id="targetWord">Hello</h1>
+        <div class="score-row">
+          <div class="score">
+            <span class="score-num" id="lastScore">—</span>
+            <span class="score-label">last score</span>
+          </div>
+          <div class="score">
+            <span class="score-num" id="streak">0</span>
+            <span class="score-label">streak</span>
+          </div>
+          <div class="score">
+            <span class="score-num" id="accuracy">—</span>
+            <span class="score-label">session</span>
+          </div>
+        </div>
+        <button class="btn primary wide" id="capture" disabled>Enable camera to start</button>
+        <p class="verdict" id="verdict">Hold the sign for a moment when you are ready.</p>
+      </div>
+      <div class="stage">
+        <div class="frame">
+          <video id="cam2" playsinline muted></video>
+          <canvas id="overlay2"></canvas>
+          <div class="frame-corner tl"></div><div class="frame-corner tr"></div>
+          <div class="frame-corner bl"></div><div class="frame-corner br"></div>
+          <div class="countdown" id="countdown"></div>
+          <div class="frame-empty" id="frameEmpty2">
+            <p>Camera is off</p>
+            <button class="btn primary" id="startCam2">Enable camera</button>
+          </div>
+        </div>
+        <div class="stage-foot">
+          <span id="handState2">no hands</span>
+          <button class="linkish" id="skip">skip this sign →</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MODEL -->
+  <section class="view" id="view-model">
+    <div class="doc">
+      <p class="eyebrow">Model card</p>
+      <h2 class="doc-title">Trained here, not downloaded</h2>
+      <p class="lede">A small temporal network over hand landmarks. MediaPipe's hand landmarker turns each frame into 21 points per hand; the classifier that reads the motion is trained from scratch on Indian Sign Language clips.</p>
+      <div class="stats" id="stats"></div>
+      <h3>How it works</h3>
+      <ol class="steps">
+        <li><span>01</span><div><b>Landmarks.</b> Each frame is reduced to 21 points per hand, moved to the wrist and scaled, so position and distance from the camera stop mattering.</div></li>
+        <li><span>02</span><div><b>Sequence.</b> 18 frames are stacked into a short clip, 128 numbers per frame.</div></li>
+        <li><span>03</span><div><b>Model.</b> Three 1-D convolution layers over time, then average and max pooling, then a linear layer over 24 signs.</div></li>
+        <li><span>04</span><div><b>In the browser.</b> The trained weights ship as a 500 KB file and run on your device. Nothing is uploaded.</div></li>
+      </ol>
+      <h3>What it gets wrong</h3>
+      <p class="body">Signs that differ only in where the hand sits on the face (Mother and Father, Brother and Sister) are the usual confusions, and a signer standing far from the camera loses detail. The held-out set is small, so treat the accuracy as an estimate rather than a guarantee.</p>
+      <h3>Data</h3>
+      <p class="body">Indian Sign Language Dictionary clips published by ISLRTC on data.gov.in, mirrored publicly on Hugging Face. 456 clips, 24 signs, 20 clips per sign.</p>
+      <p class="source" id="source"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Hasta</span>
+  <span id="footMeta">runs fully on your device</span>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
