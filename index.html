@@ -2,16 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>Hasta — Indian Sign Language recognition</title>
 <meta name="description" content="A browser-based Indian Sign Language recogniser. 24 signs, a temporal model trained on ISL dictionary clips, and a practice mode that scores your signing." />
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="styles.css?v=3" />
 </head>
 <body>
 <div class="grain"></div>
+<div class="grid"></div>
 
 <header class="top">
   <div class="brand">
@@ -45,19 +46,18 @@
         </div>
       </div>
       <div class="stage">
-        <div class="frame">
+        <div class="frame" id="frameLive">
+          <canvas class="idle" id="idleCanvas"></canvas>
           <video id="cam" playsinline muted></video>
           <canvas id="overlay"></canvas>
           <div class="frame-corner tl"></div><div class="frame-corner tr"></div>
           <div class="frame-corner bl"></div><div class="frame-corner br"></div>
-          <div class="frame-empty" id="frameEmpty">
-            <p>Camera is off</p>
-            <button class="btn primary" id="startCam">Enable camera</button>
-          </div>
+          <div class="idle-caption" id="idleCaption"><span>recorded clip</span><b>Hello</b></div>
+          <button class="btn primary panel-cta" id="startCam">Enable camera</button>
           <div class="rec" id="recBadge"><span></span>live</div>
         </div>
         <div class="stage-foot">
-          <span id="fps">—</span>
+          <span id="fps">on-device</span>
           <span id="handState">no hands</span>
         </div>
       </div>
@@ -86,23 +86,22 @@
         </div>
         <button class="btn primary wide" id="capture" disabled>Enable camera to start</button>
         <p class="verdict" id="verdict">Hold the sign for a moment when you are ready.</p>
+        <button class="linkish" id="demoAttempt">no camera? score a recorded attempt →</button>
       </div>
       <div class="stage">
-        <div class="frame">
+        <div class="frame" id="framePractice">
+          <canvas class="idle" id="idleCanvas2"></canvas>
           <video id="cam2" playsinline muted></video>
           <canvas id="overlay2"></canvas>
           <div class="frame-corner tl"></div><div class="frame-corner tr"></div>
           <div class="frame-corner bl"></div><div class="frame-corner br"></div>
           <div class="countdown" id="countdown"></div>
-          <div class="frame-empty" id="frameEmpty2">
-            <p>Camera is off</p>
-            <button class="btn primary" id="startCam2">Enable camera</button>
-          </div>
+          <div class="idle-caption" id="idleCaption2"><span>practice</span><b>make the sign</b></div>
+          <button class="btn primary panel-cta" id="startCam2">Enable camera</button>
         </div>
         <div class="stage-foot">
           <span id="handState2">no hands</span>
           <button class="linkish" id="skip">skip this sign →</button>
-          <button class="linkish" id="demoAttempt">no camera? score a recorded attempt</button>
         </div>
       </div>
     </div>
@@ -123,7 +122,7 @@
         <li><span>04</span><div><b>In the browser.</b> The trained weights ship as a 500 KB file and run on your device. Nothing is uploaded.</div></li>
       </ol>
       <h3>What it gets wrong</h3>
-      <p class="body">Signs that differ only in where the hand sits on the face (Mother and Father, Brother and Sister) are the usual confusions, and a signer standing far from the camera loses detail. The held-out set is small, so treat the accuracy as an estimate rather than a guarantee.</p>
+      <p class="body">Errors are spread thin: each remaining mistake on the held-out split is a single clip, on a different sign. A signer standing far from the camera loses hand detail, and the held-out set is small, so treat the accuracy as an estimate rather than a guarantee.</p>
       <h3>Data</h3>
       <p class="body">Indian Sign Language Dictionary clips published by ISLRTC on data.gov.in, mirrored publicly on Hugging Face. 456 clips, 24 signs, 20 clips per sign.</p>
       <p class="source" id="source"></p>
@@ -136,6 +135,6 @@
   <span id="footMeta">runs fully on your device</span>
 </footer>
 
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=3"></script>
 </body>
 </html>

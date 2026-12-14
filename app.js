@@ -135,12 +135,18 @@ function showPrediction(view, res) {
   if (view === "live") {
     const top = res.top[0];
     const w = $("signWord");
-    w.classList.remove("is-idle");
-    w.textContent = top.label.replace(/_/g, " ");
+    const name = top.label.replace(/_/g, " ");
+    if (w.classList.contains("is-idle") || w.textContent !== name) {
+      w.classList.remove("is-idle");
+      w.textContent = name;
+      w.classList.remove("swap"); void w.offsetWidth; w.classList.add("swap");
+    }
     $("confFill").style.width = Math.round(top.p * 100) + "%";
     $("confNum").textContent = Math.round(top.p * 100) + "%";
     $("alts").innerHTML = res.top.map(t =>
-      `<li><b>${t.label.replace(/_/g, " ")}</b><span>${(t.p * 100).toFixed(1)}%</span></li>`).join("");
+      `<li><b>${t.label.replace(/_/g, " ")}</b>` +
+      `<span class="meter"><i style="width:${Math.max(1, t.p * 100).toFixed(1)}%"></i></span>` +
+      `<span class="pct">${(t.p * 100).toFixed(1)}%</span></li>`).join("");
   }
 }
 
@@ -169,6 +175,9 @@ function buildSamples() {
     b.addEventListener("click", () => {
       const res = forward(d.seq);
       showPrediction("live", res);
+      captionLock = true;
+      const cap = $("idleCaption");
+      if (cap) { cap.querySelector("span").textContent = "recorded clip"; cap.querySelector("b").textContent = d.label.replace(/_/g, " "); }
       $("liveHint").textContent = `Recorded clip of "${d.label.replace(/_/g, " ")}" — model says "${res.top[0].label.replace(/_/g, " ")}".`;
       $("recBadge").classList.remove("is-on");
     });
@@ -192,7 +201,8 @@ async function startCamera(which) {
   const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: "user" }, audio: false });
   video.srcObject = stream;
   await video.play();
-  (which === "live" ? $("frameEmpty") : $("frameEmpty2")).classList.add("is-hidden");
+  const frame = $(which === "live" ? "frameLive" : "framePractice");
+  if (frame) frame.classList.add("is-live");
   if (which === "live") {
     $("recBadge").classList.add("is-on");
     $("liveHint").textContent = "Sign, and hold the shape for a second.";
@@ -298,6 +308,117 @@ function scoreFlat(flat) {
     : `Not this time. It read "${guess.label.replace(/_/g, " ")}" (${Math.round(guess.p * 100)}%), with ${Math.round(pTarget * 100)}% on "${state.target.replace(/_/g, " ")}". Try a bigger, slower sign.`;
 }
 
+
+/* ---------- idle hero: real recorded clips drawn as skeletons ---------- */
+function handPresence(seq, f, h) {
+  return seq[f * DIM + 126 + h] > 0.5;
+}
+function bestFrame(seq) {
+  for (let f = Math.floor(T / 2); f < T; f++) if (handPresence(seq, f, 0)) return f;
+  for (let f = 0; f < T; f++) if (handPresence(seq, f, 0)) return f;
+  return -1;
+}
+function drawSkeleton(ctx, seq, fA, fB, mix, W, H, t) {
+  const R = Math.min(W, H) * 0.31 * (1 + 0.02 * Math.sin(t / 850));
+  ctx.lineWidth = Math.max(1.4, 2.2 * (W / 900));
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(233,161,59,.82)";
+  ctx.fillStyle = "rgba(243,238,228,.95)";
+  ctx.shadowColor = "rgba(233,161,59,.35)";
+  ctx.shadowBlur = 18 * (W / 900);
+  let drawn = 0;
+  for (let h = 0; h < 2; h++) {
+    const hasA = handPresence(seq, fA, h), hasB = handPresence(seq, fB, h);
+    if (!hasA && !hasB) continue;
+    const ox = W * 0.5 + (h === 0 ? -0.16 : 0.16) * W;
+    const oy = H * 0.52;
+    const pt = (k) => {
+      const i = h * 63 + k * 3;
+      const ax = seq[fA * DIM + i] || 0, ay = seq[fA * DIM + i + 1] || 0;
+      const bx = seq[fB * DIM + i] || 0, by = seq[fB * DIM + i + 1] || 0;
+      return [ox + (ax + (bx - ax) * mix) * R, oy + (ay + (by - ay) * mix) * R];
+    };
+    for (const pair of CONN) {
+      const A = pt(pair[0]), B = pt(pair[1]);
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    }
+    for (let k = 0; k < 21; k++) {
+      const P = pt(k);
+      ctx.beginPath(); ctx.arc(P[0], P[1], Math.max(1.6, 2.6 * (W / 900)), 0, Math.PI * 2); ctx.fill();
+    }
+    drawn++;
+  }
+  ctx.shadowBlur = 0;
+  return drawn;
+}
+
+let captionLock = false;
+
+function startIdle(canvas, captionEl) {
+  if (!canvas || !model) return;
+  const ctx = canvas.getContext("2d");
+  const CLIP_MS = 3000;
+  let i = 0, t0 = Date.now(), best = model.demo.map(d => bestFrame(d.seq));
+  const fit = () => {
+    const r = canvas.getBoundingClientRect();
+    canvas.width = Math.max(2, Math.round(r.width * (devicePixelRatio || 1)));
+    canvas.height = Math.max(2, Math.round(r.height * (devicePixelRatio || 1)));
+  };
+  fit();
+  window.addEventListener("resize", fit);
+  const tick = () => {
+    try {
+      const r = canvas.getBoundingClientRect();
+      if (canvas.width !== Math.round(r.width * (devicePixelRatio || 1))) fit();
+      const W = canvas.width, H = canvas.height;
+      const now = Date.now();
+      let u = (now - t0) / CLIP_MS;
+      if (u >= 1) { u = 0; t0 = now; i = (i + 1) % model.demo.length; }
+      const d = model.demo[i];
+      ctx.clearRect(0, 0, W, H);
+      const ease = u < 0.18 ? u / 0.18 : u > 0.82 ? (1 - u) / 0.18 : 1;
+      ctx.globalAlpha = 0.35 + 0.65 * ease;
+      const fpos = u * (T - 1);
+      let fA = Math.round(fpos), fB = Math.min(T - 1, fA + 1), mix = 0;
+      if (!handPresence(d.seq, fA, 0) && !handPresence(d.seq, fA, 1)) {
+        fA = best[i] >= 0 ? best[i] : 0; fB = fA; mix = 0;
+      }
+      const n = drawSkeleton(ctx, d.seq, fA, fB, mix, W, H, now);
+      if (n === 0) drawSkeleton(ctx, model.demo[0].seq, best[0] >= 0 ? best[0] : 0, best[0] >= 0 ? best[0] : 0, 0, W, H, now);
+      ctx.globalAlpha = 1;
+      if (captionEl && !captionLock) {
+        const b = captionEl.querySelector("b");
+        const nm = d.label.replace(/_/g, " ");
+        if (b && b.textContent !== nm) b.textContent = nm;
+      }
+    } catch (err) {
+      console.error("idle", err && err.message);
+    }
+    setTimeout(tick, 45);
+  };
+  tick();
+}
+
+/* ---------- cursor ---------- */
+function initCursor() {
+  if (window.matchMedia("(pointer: coarse)").matches) return;
+  const ring = document.createElement("div");
+  ring.className = "cursor";
+  document.body.appendChild(ring);
+  let x = innerWidth / 2, y = innerHeight / 2, tx = x, ty = y;
+  addEventListener("mousemove", (e) => { tx = e.clientX; ty = e.clientY; ring.style.opacity = 1; });
+  document.querySelectorAll("button, .chip, a").forEach((el) => {
+    el.addEventListener("mouseenter", () => ring.classList.add("is-hot"));
+    el.addEventListener("mouseleave", () => ring.classList.remove("is-hot"));
+  });
+  const loop = () => {
+    x += (tx - x) * 0.18; y += (ty - y) * 0.18;
+    ring.style.transform = `translate3d(${x - 10}px, ${y - 10}px, 0)`;
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
 /* ---------- boot ---------- */
 document.querySelectorAll(".tab").forEach(tab => {
   tab.addEventListener("click", () => {
@@ -324,6 +445,9 @@ $("demoAttempt").addEventListener("click", () => {
     await loadModel();
     $("signWord").classList.add("is-idle");
     $("signWord").textContent = "Ready when you are";
+    startIdle($("idleCanvas"), $("idleCaption"));
+    startIdle($("idleCanvas2"), null);
+    initCursor();
     setStatus("model ready");
     newTarget();
   } catch (e) {
