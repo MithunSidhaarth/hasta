@@ -9,12 +9,33 @@ const T = 18, DIM = 128;
 const $ = (id) => document.getElementById(id);
 
 let model = null, landmarker = null, classes = [];
+const lastFeat = {};
 
 // MediaPipe's HandLandmarkerResult exposes `landmarks` / `handedness`; normalise so the
 // rest of the pipeline always sees `handLandmarks` / `handedness`.
+const work = document.createElement("canvas");
+work.width = 480; work.height = 270;
+const wctx = work.getContext("2d");
+
+function workFrame(video) {
+  wctx.drawImage(video, 0, 0, 480, 270);
+  return work;
+}
+
+function toVideoSpace(res, video) {
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  for (const lm of res.handLandmarks || []) {
+    for (const p of lm) { p.x = p.x * 480 / vw; p.y = p.y * 270 / vh; }
+  }
+}
+
 function detect(source, ts) {
   const r = landmarker.detectForVideo(source, ts) || {};
-  return { handLandmarks: r.landmarks || r.handLandmarks || [], handedness: r.handedness || r.handednesses || [] };
+  const out = { handLandmarks: r.landmarks || r.handLandmarks || [], handedness: r.handedness || r.handednesses || [] };
+  // features must come from the coordinates in the image the model saw (the crop),
+  // before remap() rewrites x/y into video space
+  out.feat = frameFeature(out);
+  return out;
 }
 let buffers = { live: [], practice: [] };
 let lastPred = { live: null, practice: null };
@@ -205,7 +226,7 @@ async function initLandmarker() {
 
 async function startCamera(which) {
   const video = which === "live" ? $("cam") : $("cam2");
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: "user" }, audio: false });
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" }, audio: false });
   video.srcObject = stream;
   await video.play();
   const frame = $(which === "live" ? "frameLive" : "framePractice");
@@ -229,44 +250,31 @@ function loop(which) {
     if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
       lastVideoTime = video.currentTime;
       let res;
-      if (track.ok && track.miss < 8) {
-        const c = grabCrop(video);
+      // Features must come from the same geometry the model was trained on: whole-frame
+      // landmarks. The crop is used only as a fallback so a small or distant hand is still
+      // found, and for drawing.
+      res = detect(workFrame(video), performance.now());
+      toVideoSpace(res, video);
+      if (!(res.handLandmarks || []).length) {
+        const c = grabCrop(video, { x: 0.18, y: 0.02, w: 0.64, h: 0.72 });
         res = detect(crop, performance.now());
         remap(res, c);
-      } else {
-        // no track yet: scan progressively tighter regions (a signer standing in front of
-        // the camera is small in a full frame, so a tight upscaled crop reads far better)
-        const scans = [
-          { x: 0.30, y: 0.10, w: 0.40, h: 0.50 },
-          { x: 0.18, y: 0.02, w: 0.64, h: 0.72 },
-          { x: 0.00, y: 0.00, w: 1.00, h: 1.00 }
-        ];
-        res = { handLandmarks: [], handedness: [] };
-        let bestScore = -1;
-        for (const s of scans) {
-          const c = (s.w === 1) ? null : grabCrop(video, s);
-          const r = c ? detect(crop, performance.now())
-                      : detect(video, performance.now());
-          if (c) remap(r, c);
-          const lm = r.handLandmarks || [];
-          if (lm.length) {
-            const sc = (r.handedness && r.handedness[0] && r.handedness[0][0]) ? r.handedness[0][0].score : 0;
-            if (sc > bestScore) { bestScore = sc; res = r; }
-          }
-        }
       }
       const hands = res.handLandmarks || [];
       const det = (res.handedness && res.handedness[0] && res.handedness[0][0]) ? res.handedness[0][0].score : 0;
       if (hands.length) { const bb = bboxOf(hands[0]); bb.ok = true; bb.miss = 0; track = bb; }
       else { track.miss++; if (track.miss > 6) track.ok = false; }
       drawHands(canvas, video, res);
-      const f = frameFeature(res);
+      let f = res.feat || frameFeature(res);
+      // a momentary detection miss should not empty the clip window: hold the last frame
+      if (!hands.length && lastFeat[which] && track.miss < 10) f = lastFeat[which];
+      else lastFeat[which] = f;
       const buf = buffers[which];
       buf.push(f);
       if (buf.length > T) buf.shift();
       hs.textContent = hands.length === 0 ? "no hands" : hands.length + (hands.length > 1 ? " hands" : " hand");
       if (which === "live") {
-        if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; }
+        if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; if (track.miss > 10) buffers[which].length = 0; }
         else if (det < 0.5) { setLiveState("Hold steady"); ema = null; stable = 0; lastTop = null; }
         else if (buf.length === T) {
           const now = performance.now();
