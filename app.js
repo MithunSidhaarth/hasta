@@ -6,6 +6,11 @@ const META = {
 };
 
 const T = 18, DIM = 128;
+// The model was trained on 18 frames sampled evenly across a whole ~2.5s clip. The live
+// path has to feed it the same shape of input: 18 samples spread over the last couple of
+// seconds of video, not 18 consecutive frames (which cover well under a second and read
+// as the wrong sign).
+const WINDOW_MS = 2200, MIN_MS = 1400, MOTION_MIN = 0.02, INFER_MS = 110;
 const $ = (id) => document.getElementById(id);
 
 let model = null, landmarker = null, classes = [];
@@ -22,13 +27,6 @@ function workFrame(video) {
   return work;
 }
 
-function toVideoSpace(res, video) {
-  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
-  for (const lm of res.handLandmarks || []) {
-    for (const p of lm) { p.x = p.x * 480 / vw; p.y = p.y * 270 / vh; }
-  }
-}
-
 function detect(source, ts) {
   const r = landmarker.detectForVideo(source, ts) || {};
   const out = { handLandmarks: r.landmarks || r.handLandmarks || [], handedness: r.handedness || r.handednesses || [] };
@@ -38,8 +36,43 @@ function detect(source, ts) {
   return out;
 }
 let buffers = { live: [], practice: [] };
+
+/* ---------- window sampling: DOM-free, kept testable ---------- */
+function pushFrame(buf, t, f) {
+  buf.push({ t: t, f: f });
+  const cut = t - (WINDOW_MS + 600);
+  while (buf.length > 1 && buf[0].t < cut) buf.shift();
+}
+
+// 18 samples evenly spaced in time across the window, nearest captured frame for each.
+function sampleWindow(buf, nowT, windowMs) {
+  const seq = new Float32Array(T * DIM);
+  if (!buf.length) return seq;
+  const start = Math.max(buf[0].t, nowT - windowMs);
+  const end = buf[buf.length - 1].t;
+  const span = Math.max(1, end - start);
+  let j = 0;
+  for (let i = 0; i < T; i++) {
+    const target = start + (span * i) / (T - 1);
+    while (j < buf.length - 1 && Math.abs(buf[j + 1].t - target) <= Math.abs(buf[j].t - target)) j++;
+    seq.set(buf[j].f, i * DIM);
+  }
+  return seq;
+}
+
+// How much the hands moved across the sampled clip. A still hand means there is no sign
+// to read, and the model answers badly on a frozen sequence.
+function motionOf(seq) {
+  let s = 0;
+  for (let i = 1; i < T; i++) {
+    let d = 0;
+    for (let k = 0; k < 126; k++) d += Math.abs(seq[i * DIM + k] - seq[(i - 1) * DIM + k]);
+    s += d / 126;
+  }
+  return s / (T - 1);
+}
 let lastPred = { live: null, practice: null };
-let rafId = null, lastVideoTime = -1, fpsAvg = 0, frameCount = 0, tPrev = 0;
+let rafId = null, lastVideoTime = -1, fpsAvg = 0, frameCount = 0, tPrev = 0, lastHandT = 0;
 
 /* ---------- weights ---------- */
 function b64ToF32(s) {
@@ -233,10 +266,10 @@ async function startCamera(which) {
   if (frame) frame.classList.add("is-live");
   if (which === "live") {
     $("recBadge").classList.add("is-on");
-    $("liveHint").textContent = "Sign, and hold the shape for a second.";
+    $("liveHint").textContent = "Make the sign over about two seconds. It reads the last two seconds of video.";
   } else {
     $("capture").disabled = false;
-    $("capture").textContent = "Capture this sign";
+    $("capture").textContent = "Capture this sign (2s)";
   }
   if (!landmarker) await initLandmarker();
   loop(which);
@@ -254,7 +287,6 @@ function loop(which) {
       // landmarks. The crop is used only as a fallback so a small or distant hand is still
       // found, and for drawing.
       res = detect(workFrame(video), performance.now());
-      toVideoSpace(res, video);
       if (!(res.handLandmarks || []).length) {
         const c = grabCrop(video, { x: 0.18, y: 0.02, w: 0.64, h: 0.72 });
         res = detect(crop, performance.now());
@@ -269,20 +301,28 @@ function loop(which) {
       // a momentary detection miss should not empty the clip window: hold the last frame
       if (!hands.length && lastFeat[which] && track.miss < 10) f = lastFeat[which];
       else lastFeat[which] = f;
+      const now = performance.now();
       const buf = buffers[which];
-      buf.push(f);
-      if (buf.length > T) buf.shift();
+      // a hand that comes back after a gap must not be read together with the frames from
+      // before the gap
+      if (hands.length) { if (now - lastHandT > 500) buf.length = 0; lastHandT = now; }
+      pushFrame(buf, now, f);
       hs.textContent = hands.length === 0 ? "no hands" : hands.length + (hands.length > 1 ? " hands" : " hand");
       if (which === "live") {
-        if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; if (track.miss > 10) buffers[which].length = 0; }
+        const span = buf.length > 1 ? buf[buf.length - 1].t - buf[0].t : 0;
+        if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; if (track.miss > 10) buf.length = 0; }
         else if (det < 0.5) { setLiveState("Hold steady"); ema = null; stable = 0; lastTop = null; }
-        else if (buf.length === T) {
-          const now = performance.now();
-          if (now - tPrev > 110) {
-            tPrev = now;
-            const flat = new Float32Array(T * DIM);
-            for (let i = 0; i < T; i++) flat.set(buf[i], i * DIM);
-            commitPrediction(forward(flat));
+        else if (span < MIN_MS) {
+          if (!committed) setLiveState("Reading…");
+        } else if (now - tPrev > INFER_MS) {
+          tPrev = now;
+          const seq = sampleWindow(buf, now, Math.min(WINDOW_MS, span));
+          const moved = motionOf(seq);
+          // hold a still hand: keep the sign already read instead of predicting on a frozen clip
+          if (moved < MOTION_MIN && committed) {
+            $("liveHint").textContent = "Holding \"" + committed.replace(/_/g, " ") + "\". Make the next sign when you are ready.";
+          } else {
+            commitPrediction(forward(seq));
             frameCount++;
           }
         }
@@ -301,7 +341,7 @@ function newTarget() {
   state.target = pool[Math.floor(Math.random() * pool.length)];
   $("targetWord").textContent = state.target.replace(/_/g, " ");
   $("verdict").className = "verdict";
-  $("verdict").textContent = "Hold the sign for a moment when you are ready.";
+  $("verdict").textContent = "When the countdown ends, make the sign slowly across about two seconds.";
 }
 
 async function capture() {
@@ -317,19 +357,21 @@ async function capture() {
   $("countdown").classList.remove("is-on");
   const frames = [];
   const video = $("cam2");
+  const t0 = performance.now();
   await new Promise((resolve) => {
     const grab = () => {
       if (video.readyState >= 2) {
-        const res = detect(video, performance.now());
-        frames.push(frameFeature(res));
+        // same whole-frame geometry as the live path and as training
+        const res = detect(workFrame(video), performance.now());
+        const lm = res.handLandmarks || [];
+        const f = lm.length ? frameFeature(res) : (frames.length ? frames[frames.length - 1].f : frameFeature(res));
+        frames.push({ t: performance.now() - t0, f: f });
       }
-      if (frames.length >= T) resolve(); else requestAnimationFrame(grab);
+      if (performance.now() - t0 >= WINDOW_MS) resolve(); else setTimeout(grab, 33);
     };
     grab();
   });
-  const flat = new Float32Array(T * DIM);
-  for (let i = 0; i < T; i++) flat.set(frames[i], i * DIM);
-  scoreFlat(flat);
+  scoreFlat(sampleWindow(frames, frames[frames.length - 1].t, WINDOW_MS));
   state.busy = false;
   btn.disabled = false;
   setTimeout(newTarget, 1600);
