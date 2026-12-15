@@ -37,7 +37,7 @@
           <span class="conf-num" id="confNum">0%</span>
         </div>
         <ul class="alts" id="alts"></ul>
-        <p class="hint" id="liveHint">Bring one or both hands into frame and sign slowly.</p>
+        <p class="hint" id="liveHint">Bring one or both hands into frame and make the sign across about two seconds.</p>
         <div class="samples">
           <p class="eyebrow small">No camera? Run a recorded clip</p>
           <div class="chips" id="sampleChips"></div>
@@ -83,7 +83,7 @@
           </div>
         </div>
         <button class="btn primary wide" id="capture" disabled>Enable camera to start</button>
-        <p class="verdict" id="verdict">Hold the sign for a moment when you are ready.</p>
+        <p class="verdict" id="verdict">When the countdown ends, make the sign slowly across about two seconds.</p>
         <button class="linkish" id="demoAttempt">no camera? score a recorded attempt →</button>
       </div>
       <div class="stage">
@@ -115,7 +115,7 @@
       <h3>How it works</h3>
       <ol class="steps">
         <li><span>01</span><div><b>Landmarks.</b> Each frame is reduced to 21 points per hand, moved to the wrist and scaled, so position and distance from the camera stop mattering.</div></li>
-        <li><span>02</span><div><b>Sequence.</b> 18 frames are stacked into a short clip, 128 numbers per frame.</div></li>
+        <li><span>02</span><div><b>Sequence.</b> 18 frames sampled across the last two seconds are stacked into a short clip, 128 numbers per frame.</div></li>
         <li><span>03</span><div><b>Model.</b> Three 1-D convolution layers over time, then average and max pooling, then a linear layer over 24 signs.</div></li>
         <li><span>04</span><div><b>In the browser.</b> The trained weights ship as a 500 KB file and run on your device. Nothing is uploaded.</div></li>
       </ol>
@@ -133,6 +133,6 @@
   <span id="footMeta">runs fully on your device</span>
 </footer>
 
-<script type="module" src="app.js?v=15"></script>
+<script type="module" src="app.js?v=16"></script>
 </body>
 </html>
