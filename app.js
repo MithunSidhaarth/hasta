@@ -23,7 +23,14 @@ work.width = 480; work.height = 270;
 const wctx = work.getContext("2d");
 
 function workFrame(video) {
-  wctx.drawImage(video, 0, 0, 480, 270);
+  // fit the frame inside 480x270 without stretching it. Training clips were 16:9 and
+  // resized to exactly this size, so a 16:9 camera fills it and a 4:3 camera gets bars
+  // rather than a squashed hand.
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  const sc = Math.min(480 / vw, 270 / vh);
+  const w = Math.round(vw * sc), h = Math.round(vh * sc);
+  if (w !== 480 || h !== 270) { wctx.fillStyle = "#000"; wctx.fillRect(0, 0, 480, 270); }
+  wctx.drawImage(video, Math.round((480 - w) / 2), Math.round((270 - h) / 2), w, h);
   return work;
 }
 
@@ -36,6 +43,45 @@ function detect(source, ts) {
   return out;
 }
 let buffers = { live: [], practice: [] };
+
+/* ---------- debug readout: add ?debug=1 to the URL, or press d ---------- */
+let DEBUG = /[?&]debug=1/.test(location.search);
+let dbgEl = null, dbgT = 0;
+const frameTimes = [];
+let lastTop2 = null, lastMotion = 0, lastSpan = 0, lastBufLen = 0, lastHands = 0;
+function debugPanel() {
+  if (!dbgEl) {
+    dbgEl = document.createElement("pre");
+    dbgEl.id = "debug";
+    dbgEl.style.cssText = "position:fixed;left:10px;bottom:10px;z-index:99;margin:0;padding:10px 12px;" +
+      "background:rgba(12,14,16,.93);color:#cfe3cf;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;" +
+      "border:1px solid rgba(255,255,255,.16);border-radius:8px;white-space:pre;pointer-events:none";
+    document.body.appendChild(dbgEl);
+  }
+  dbgEl.style.display = DEBUG ? "block" : "none";
+  return dbgEl;
+}
+function fpsNow() {
+  const now = performance.now();
+  while (frameTimes.length && now - frameTimes[0] > 1000) frameTimes.shift();
+  return frameTimes.length;
+}
+function debugRender(video) {
+  if (!DEBUG || !video) return;
+  const el = debugPanel(), now = performance.now();
+  if (now - dbgT < 200) return;
+  dbgT = now;
+  const vw = video.videoWidth || 0, vh = video.videoHeight || 0;
+  const ratio = vw && vh ? vw / vh : 0;
+  const shape = ratio ? (Math.abs(ratio - 16 / 9) < 0.02 ? "16:9" : Math.abs(ratio - 4 / 3) < 0.03 ? "4:3 (letterboxed)" : ratio.toFixed(2) + ":1 (letterboxed)") : "no signal";
+  const fill = Math.min(100, Math.round(100 * lastSpan / WINDOW_MS));
+  const t2 = lastTop2 ? lastTop2.map((x) => x.label.replace(/_/g, " ") + " " + (x.p * 100).toFixed(0) + "%").join("   ") : "-";
+  el.textContent =
+    "fps      " + fpsNow() + "  (camera " + vw + "x" + vh + ", " + shape + ")\n" +
+    "buffer   " + lastBufLen + " frames, " + (lastSpan / 1000).toFixed(2) + "s of " + (WINDOW_MS / 1000).toFixed(1) + "s  " + fill + "%\n" +
+    "hands    " + lastHands + "   motion " + lastMotion.toFixed(3) + (lastMotion < MOTION_MIN ? " (still)" : "") + "\n" +
+    "top-2    " + t2;
+}
 
 /* ---------- window sampling: DOM-free, kept testable ---------- */
 function pushFrame(buf, t, f) {
@@ -302,14 +348,17 @@ function loop(which) {
       if (!hands.length && lastFeat[which] && track.miss < 10) f = lastFeat[which];
       else lastFeat[which] = f;
       const now = performance.now();
+      frameTimes.push(now);
       const buf = buffers[which];
       // a hand that comes back after a gap must not be read together with the frames from
       // before the gap
       if (hands.length) { if (now - lastHandT > 500) buf.length = 0; lastHandT = now; }
       pushFrame(buf, now, f);
       hs.textContent = hands.length === 0 ? "no hands" : hands.length + (hands.length > 1 ? " hands" : " hand");
+      lastHands = hands.length;
       if (which === "live") {
         const span = buf.length > 1 ? buf[buf.length - 1].t - buf[0].t : 0;
+        lastSpan = span; lastBufLen = buf.length;
         if (!hands.length) { setLiveState("No hand in frame"); ema = null; stable = 0; lastTop = null; if (track.miss > 10) buf.length = 0; }
         else if (det < 0.5) { setLiveState("Hold steady"); ema = null; stable = 0; lastTop = null; }
         else if (span < MIN_MS) {
@@ -318,16 +367,20 @@ function loop(which) {
           tPrev = now;
           const seq = sampleWindow(buf, now, Math.min(WINDOW_MS, span));
           const moved = motionOf(seq);
+          lastMotion = moved;
           // hold a still hand: keep the sign already read instead of predicting on a frozen clip
           if (moved < MOTION_MIN && committed) {
             $("liveHint").textContent = "Holding \"" + committed.replace(/_/g, " ") + "\". Make the next sign when you are ready.";
           } else {
-            commitPrediction(forward(seq));
+            const pred = forward(seq);
+            commitPrediction(pred);
+            lastTop2 = pred.top.slice(0, 2);
             frameCount++;
           }
         }
       }
     }
+    debugRender(video);
     setTimeout(tick, 33);
   };
   tick();
@@ -597,6 +650,9 @@ $("startCam").addEventListener("click", () => startCamera("live").catch(err => {
 $("startCam2").addEventListener("click", () => startCamera("practice").catch(() => {
   $("verdict").textContent = "Camera permission was refused, so practice mode needs a browser that allows the camera.";
 }));
+addEventListener("keydown", (e) => {
+  if (e.key === "d" || e.key === "D") { DEBUG = !DEBUG; debugPanel(); }
+});
 $("capture").addEventListener("click", capture);
 $("skip").addEventListener("click", newTarget);
 $("demoAttempt").addEventListener("click", () => {
@@ -607,6 +663,7 @@ $("demoAttempt").addEventListener("click", () => {
 (async () => {
   try {
     await loadModel();
+    if (DEBUG) debugPanel();
     $("signWord").classList.add("is-idle");
     $("signWord").textContent = "Ready when you are";
     startIdle($("idleCanvas"), $("idleCaption"));
